@@ -1,75 +1,77 @@
-
-name: Build Android APK
+name: Build Dairy Manager APK
 
 on:
   workflow_dispatch:
   push:
     paths:
-      - '**/*.zip'
-      - '**/*.kt'
-      - '**/*.kts'
-      - 'app/**'
+      - '**.zip'
       - '.github/workflows/android-apk.yml'
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Java
+      - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Gradle
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install Android platform and build tools
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Select and extract Android source archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARCHIVE="$(find . -maxdepth 1 -type f -name 'GunaRatanDairyManagement-Maven429-Fix.zip' -print -quit)"
+          if [[ -z "$ARCHIVE" ]]; then
+            echo "Expected source archive GunaRatanDairyManagement-Maven429-Fix.zip was not found in repository root."
+            exit 1
+          fi
+          unzip -q "$ARCHIVE" -d .
+          test -f DairyManager/settings.gradle.kts
+
+      - name: Set up Gradle with dependency cache
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+          cache-read-only: false
 
-      - name: Locate and build Android project
+      - name: Build debug APK (retry transient repository failures)
+        working-directory: DairyManager
         shell: bash
         run: |
-          PROJECT_DIR=""
+          set -euo pipefail
+          for attempt in 1 2 3 4; do
+            echo "Gradle build attempt ${attempt}/4"
+            if gradle --no-daemon --stacktrace :app:assembleDebug; then
+              exit 0
+            fi
+            if [[ "$attempt" -lt 4 ]]; then
+              delay=$((attempt * 30))
+              echo "Build failed; waiting ${delay}s before retry in case Maven repository is rate-limiting requests."
+              sleep "$delay"
+            fi
+          done
+          echo "Build failed after 4 attempts. Review the first non-429 Gradle error above."
+          exit 1
 
-          # First check whether source files are already extracted.
-          PROJECT_FILE=$(find . -type f \( -name settings.gradle -o -name settings.gradle.kts \) -not -path './.git/*' -print -quit)
-
-          if [ -n "$PROJECT_FILE" ]; then
-            PROJECT_DIR=$(dirname "$PROJECT_FILE")
-          else
-            # Otherwise search ZIP files, regardless of their names.
-            while IFS= read -r -d '' ZIP_FILE; do
-              TEMP_DIR=$(mktemp -d)
-              echo "Checking $ZIP_FILE"
-              unzip -q "$ZIP_FILE" -d "$TEMP_DIR"
-
-              PROJECT_FILE=$(find "$TEMP_DIR" -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)
-
-              if [ -n "$PROJECT_FILE" ]; then
-                PROJECT_DIR=$(dirname "$PROJECT_FILE")
-                break
-              fi
-            done < <(find . -maxdepth 3 -type f -name '*.zip' -print0)
-          fi
-
-          if [ -z "$PROJECT_DIR" ]; then
-            echo "ERROR: No Android Studio source project found."
-            echo "The ZIP must contain settings.gradle(.kts) and app/build.gradle.kts."
-            exit 1
-          fi
-
-          echo "Building project from: $PROJECT_DIR"
-          gradle -p "$PROJECT_DIR" :app:assembleDebug
-
-          mkdir -p apk-output
-          cp "$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk" apk-output/
-
-      - name: Upload APK
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Guna-Ratan-Dairy-debug-apk
-          path: apk-output/app-debug.apk
+          name: DairyManager-debug-apk
+          path: DairyManager/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
