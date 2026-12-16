@@ -30,76 +30,96 @@ jobs:
         with:
           packages: platform-tools
 
-      - name: Install Android platform and build tools
+      - name: Install Android SDK packages
         run: |
           sdkmanager "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Extract Android project archive
+      - name: Extract uploaded ZIP
         run: |
-          mkdir -p extracted
+          mkdir -p extracted apk-output
+
           unzip -q 'DairyManager-Android-RateChart-Update(1).zip' -d extracted
 
-          echo "Extracted ZIP contents:"
-          find extracted -maxdepth 4 -type f | sort | head -200
+          echo "Files found in uploaded ZIP:"
+          find extracted -type f | sort
 
-      - name: Locate Android Gradle project
-        id: locate
+      - name: Detect source project or existing APK
+        id: detect
         run: |
-          SETTINGS_FILE=$(find "$GITHUB_WORKSPACE/extracted" \
-            -type f \
+          SETTINGS_FILE=$(find extracted -type f \
             \( -name 'settings.gradle' -o -name 'settings.gradle.kts' \) \
-            -not -path '*/.gradle/*' \
             -print -quit)
 
-          if [ -z "$SETTINGS_FILE" ]; then
-            echo "ERROR: Could not find settings.gradle or settings.gradle.kts."
-            find "$GITHUB_WORKSPACE/extracted" -maxdepth 4 -type d
-            exit 1
+          if [ -n "$SETTINGS_FILE" ]; then
+            PROJECT_DIR=$(dirname "$SETTINGS_FILE")
+
+            if [ ! -f "$PROJECT_DIR/app/build.gradle" ] && \
+               [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
+              echo "ERROR: Source project found but app Gradle file is missing."
+              exit 1
+            fi
+
+            echo "mode=source" >> "$GITHUB_OUTPUT"
+            echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+
+            echo "Android source project detected: $PROJECT_DIR"
+
+          else
+            APK_FILE=$(find extracted -type f -name '*.apk' -print -quit)
+
+            if [ -z "$APK_FILE" ]; then
+              echo "ERROR: ZIP contains neither Android source code nor an APK."
+              echo "Please upload a valid source ZIP or APK ZIP."
+              exit 1
+            fi
+
+            echo "mode=apk" >> "$GITHUB_OUTPUT"
+            echo "apk_file=$APK_FILE" >> "$GITHUB_OUTPUT"
+
+            echo "Prebuilt APK detected: $APK_FILE"
           fi
-
-          PROJECT_DIR=$(dirname "$SETTINGS_FILE")
-
-          if [ ! -f "$PROJECT_DIR/app/build.gradle" ] && \
-             [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
-            echo "ERROR: Android app Gradle file not found."
-            find "$PROJECT_DIR" -maxdepth 4 -type f | sort
-            exit 1
-          fi
-
-          echo "Android project detected: $PROJECT_DIR"
-          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
 
       - name: Set up Gradle
+        if: steps.detect.outputs.mode == 'source'
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
           cache-read-only: false
 
-      - name: Build debug APK
-        working-directory: ${{ steps.locate.outputs.project_dir }}
+      - name: Build Android APK
+        if: steps.detect.outputs.mode == 'source'
+        working-directory: ${{ steps.detect.outputs.project_dir }}
         run: |
-          for attempt in 1 2 3 4; do
-            echo "Build attempt $attempt of 4"
+          gradle --no-daemon --max-workers=2 :app:assembleDebug
 
-            if gradle --no-daemon --max-workers=2 :app:assembleDebug; then
-              echo "APK build successful"
-              exit 0
-            fi
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
 
-            if [ "$attempt" -lt 4 ]; then
-              delay=$((30 * (2 ** (attempt - 1))))
-              echo "Build failed. Retrying in $delay seconds..."
-              sleep "$delay"
-            fi
-          done
+          if [ ! -f "$APK_PATH" ]; then
+            echo "ERROR: APK was not generated."
+            exit 1
+          fi
 
-          echo "Build failed after 4 attempts"
-          exit 1
+          cp "$APK_PATH" "$GITHUB_WORKSPACE/apk-output/app-debug.apk"
+
+      - name: Copy existing APK
+        if: steps.detect.outputs.mode == 'apk'
+        run: |
+          cp "${{ steps.detect.outputs.apk_file }}" \
+             "$GITHUB_WORKSPACE/apk-output/app-debug.apk"
+
+      - name: Verify APK
+        run: |
+          test -s apk-output/app-debug.apk
+
+          echo "APK successfully prepared:"
+          ls -lh apk-output/app-debug.apk
+
+          file apk-output/app-debug.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: DairyManager-debug-apk
-          path: ${{ steps.locate.outputs.project_dir }}/app/build/outputs/apk/debug/app-debug.apk
+          path: apk-output/app-debug.apk
           if-no-files-found: error
           retention-days: 14
