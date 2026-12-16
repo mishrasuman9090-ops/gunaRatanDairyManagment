@@ -1,15 +1,15 @@
 
-name: Build Dairy Manager APK
+name: Build Android APK
 
 on:
   workflow_dispatch:
   push:
     paths:
-      - 'DairyManager-Android-RateChart-Update(1).zip'
+      - '**/*.zip'
+      - '**/*.kt'
+      - '**/*.kts'
+      - 'app/**'
       - '.github/workflows/android-apk.yml'
-
-permissions:
-  contents: read
 
 jobs:
   build:
@@ -19,107 +19,57 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          packages: platform-tools
-
-      - name: Install Android SDK packages
-        run: |
-          sdkmanager "platforms;android-35" "build-tools;35.0.0"
-
-      - name: Extract uploaded ZIP
-        run: |
-          mkdir -p extracted apk-output
-
-          unzip -q 'DairyManager-Android-RateChart-Update(1).zip' -d extracted
-
-          echo "Files found in uploaded ZIP:"
-          find extracted -type f | sort
-
-      - name: Detect source project or existing APK
-        id: detect
-        run: |
-          SETTINGS_FILE=$(find extracted -type f \
-            \( -name 'settings.gradle' -o -name 'settings.gradle.kts' \) \
-            -print -quit)
-
-          if [ -n "$SETTINGS_FILE" ]; then
-            PROJECT_DIR=$(dirname "$SETTINGS_FILE")
-
-            if [ ! -f "$PROJECT_DIR/app/build.gradle" ] && \
-               [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
-              echo "ERROR: Source project found but app Gradle file is missing."
-              exit 1
-            fi
-
-            echo "mode=source" >> "$GITHUB_OUTPUT"
-            echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
-
-            echo "Android source project detected: $PROJECT_DIR"
-
-          else
-            APK_FILE=$(find extracted -type f -name '*.apk' -print -quit)
-
-            if [ -z "$APK_FILE" ]; then
-              echo "ERROR: ZIP contains neither Android source code nor an APK."
-              echo "Please upload a valid source ZIP or APK ZIP."
-              exit 1
-            fi
-
-            echo "mode=apk" >> "$GITHUB_OUTPUT"
-            echo "apk_file=$APK_FILE" >> "$GITHUB_OUTPUT"
-
-            echo "Prebuilt APK detected: $APK_FILE"
-          fi
-
       - name: Set up Gradle
-        if: steps.detect.outputs.mode == 'source'
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-          cache-read-only: false
 
-      - name: Build Android APK
-        if: steps.detect.outputs.mode == 'source'
-        working-directory: ${{ steps.detect.outputs.project_dir }}
+      - name: Locate and build Android project
+        shell: bash
         run: |
-          gradle --no-daemon --max-workers=2 :app:assembleDebug
+          PROJECT_DIR=""
 
-          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          # First check whether source files are already extracted.
+          PROJECT_FILE=$(find . -type f \( -name settings.gradle -o -name settings.gradle.kts \) -not -path './.git/*' -print -quit)
 
-          if [ ! -f "$APK_PATH" ]; then
-            echo "ERROR: APK was not generated."
+          if [ -n "$PROJECT_FILE" ]; then
+            PROJECT_DIR=$(dirname "$PROJECT_FILE")
+          else
+            # Otherwise search ZIP files, regardless of their names.
+            while IFS= read -r -d '' ZIP_FILE; do
+              TEMP_DIR=$(mktemp -d)
+              echo "Checking $ZIP_FILE"
+              unzip -q "$ZIP_FILE" -d "$TEMP_DIR"
+
+              PROJECT_FILE=$(find "$TEMP_DIR" -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)
+
+              if [ -n "$PROJECT_FILE" ]; then
+                PROJECT_DIR=$(dirname "$PROJECT_FILE")
+                break
+              fi
+            done < <(find . -maxdepth 3 -type f -name '*.zip' -print0)
+          fi
+
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "ERROR: No Android Studio source project found."
+            echo "The ZIP must contain settings.gradle(.kts) and app/build.gradle.kts."
             exit 1
           fi
 
-          cp "$APK_PATH" "$GITHUB_WORKSPACE/apk-output/app-debug.apk"
+          echo "Building project from: $PROJECT_DIR"
+          gradle -p "$PROJECT_DIR" :app:assembleDebug
 
-      - name: Copy existing APK
-        if: steps.detect.outputs.mode == 'apk'
-        run: |
-          cp "${{ steps.detect.outputs.apk_file }}" \
-             "$GITHUB_WORKSPACE/apk-output/app-debug.apk"
+          mkdir -p apk-output
+          cp "$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk" apk-output/
 
-      - name: Verify APK
-        run: |
-          test -s apk-output/app-debug.apk
-
-          echo "APK successfully prepared:"
-          ls -lh apk-output/app-debug.apk
-
-          file apk-output/app-debug.apk
-
-      - name: Upload APK artifact
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: DairyManager-debug-apk
+          name: Guna-Ratan-Dairy-debug-apk
           path: apk-output/app-debug.apk
-          if-no-files-found: error
-          retention-days: 14
