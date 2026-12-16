@@ -36,7 +36,38 @@ jobs:
 
       - name: Extract Android project archive
         run: |
-          unzip -q 'DairyManager-Android-RateChart-Update(1).zip' -d .
+          mkdir -p extracted
+          unzip -q 'DairyManager-Android-RateChart-Update(1).zip' -d extracted
+
+          echo "Extracted ZIP contents:"
+          find extracted -maxdepth 4 -type f | sort | head -200
+
+      - name: Locate Android Gradle project
+        id: locate
+        run: |
+          SETTINGS_FILE=$(find "$GITHUB_WORKSPACE/extracted" \
+            -type f \
+            \( -name 'settings.gradle' -o -name 'settings.gradle.kts' \) \
+            -not -path '*/.gradle/*' \
+            -print -quit)
+
+          if [ -z "$SETTINGS_FILE" ]; then
+            echo "ERROR: Could not find settings.gradle or settings.gradle.kts."
+            find "$GITHUB_WORKSPACE/extracted" -maxdepth 4 -type d
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$SETTINGS_FILE")
+
+          if [ ! -f "$PROJECT_DIR/app/build.gradle" ] && \
+             [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
+            echo "ERROR: Android app Gradle file not found."
+            find "$PROJECT_DIR" -maxdepth 4 -type f | sort
+            exit 1
+          fi
+
+          echo "Android project detected: $PROJECT_DIR"
+          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -45,7 +76,7 @@ jobs:
           cache-read-only: false
 
       - name: Build debug APK
-        working-directory: DairyManager
+        working-directory: ${{ steps.locate.outputs.project_dir }}
         run: |
           for attempt in 1 2 3 4; do
             echo "Build attempt $attempt of 4"
@@ -69,6 +100,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: DairyManager-debug-apk
-          path: DairyManager/app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ steps.locate.outputs.project_dir }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
